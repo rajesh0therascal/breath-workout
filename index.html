@@ -79,6 +79,23 @@ button:disabled{opacity:.35;cursor:default}
 .note{font-size:1rem;color:var(--muted);margin:14px 0 0;text-align:center}
 .live .settings,.live .note{display:none}
 .live .btns{margin-top:0}
+.stages-head{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.stages-head>div{flex:1 1 120px}
+.stagecard{border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:12px}
+.stagecard h3{margin:0 0 8px;font-size:1.15rem;font-weight:500;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.pct{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.pct input{width:78px;font:inherit;font-size:17px;min-height:42px;padding:4px 8px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);text-align:right}
+.tri{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tri label{font-size:.95rem}
+.tri select{padding:6px;font-size:16px}
+.sum{margin-top:12px}.sum.bad{color:var(--hold)}
+.plan{margin:8px 0 0;padding:0;list-style:none;font-variant-numeric:lining-nums tabular-nums;color:var(--muted);font-size:1.02rem}
+.plan li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px dashed var(--line)}
+.plan b{color:var(--ink);font-weight:500}
+.segs{display:flex;gap:3px;width:min(100%,380px);margin-top:12px}
+.segs i{display:block;height:5px;border-radius:3px;background:var(--line);overflow:hidden}
+.segs i b{display:block;height:100%;width:0;background:var(--accent)}
+button.small{min-height:42px;padding:6px 16px;font-size:1.05rem;flex:none}
 @media (orientation:portrait){body:not(.live) .orbwrap{width:min(84vw,380px,34vh);height:min(84vw,380px,34vh);width:min(84vw,380px,34dvh);height:min(84vw,380px,34dvh)}}
 @media (orientation:portrait) and (max-height:720px){.sub,.note{display:none}.meta{margin-top:10px;gap:20px}}
 @media (orientation:landscape) and (max-height:560px){
@@ -115,18 +132,22 @@ button:disabled{opacity:.35;cursor:default}
     <div class="meta">
       <span>Time left <b id="left">--:--</b></span>
       <span>Breaths <b id="cycles">0</b></span>
+      <span>Stage <b id="stg">–</b></span>
       <span>Cycle <b id="cyclelen">–</b></span>
     </div>
+    <div class="segs" id="segs"></div>
   </div>
 
   <div class="panel" id="panel">
     <div class="settings">
-      <div class="grid">
-        <div><label for="inh">Inhale (seconds)</label><select id="inh"></select></div>
-        <div><label for="hld">Hold (seconds)</label><select id="hld"></select></div>
-        <div><label for="exh">Exhale (seconds)</label><select id="exh"></select></div>
+      <div class="stages-head">
         <div><label for="dur">Session (minutes)</label><select id="dur"></select></div>
+        <div><label for="nst">Mini sessions</label><select id="nst"></select></div>
+        <button class="ghost small" id="eq" type="button">Split equally</button>
       </div>
+      <div id="stages"></div>
+      <div class="sum" id="sum"></div>
+      <ul class="plan" id="plan"></ul>
       <div class="opts">
         <label><input type="checkbox" id="speak" checked> Spoken count</label>
         <label><input type="checkbox" id="chime" checked> Soft bell</label>
@@ -148,13 +169,13 @@ button:disabled{opacity:.35;cursor:default}
 (function(){
   var $=function(id){return document.getElementById(id)};
   function fill(sel,from,to,step,def){for(var v=from;v<=to;v+=step){var o=document.createElement('option');o.value=v;o.textContent=v;if(v===def)o.selected=true;sel.appendChild(o);}}
-  fill($('inh'),2,20,1,4);fill($('hld'),2,72,1,4);fill($('exh'),2,40,1,6);fill($('dur'),10,240,5,10);
+  fill($('dur'),10,240,5,10);fill($('nst'),2,5,1,3);
 
   var LABELS={inhale:'Inhale',hold:'Hold',exhale:'Exhale'};
   var FREQ={inhale:261.63,hold:329.63,exhale:196};
   var LOW=.36,HIGH=.74;
   var layers=[[$('orb'),1,0],[$('r1'),1.09,.12],[$('r2'),1.18,.24],[$('halo'),1.12,.05]];
-  var I,H,E,CYC,TOTAL_MS;
+  var SCH=[],TOTAL_SEC=0,CFG=[],curStage=-1,DEF=[[4,4,6],[5,6,8],[6,8,10],[6,10,12],[4,4,8]];
   var running=false,startAt=0,sec=0,timer=null;
   var actx=null,master=null,bus=null,keep=null,pad=null,wake=null,voices=[],chosen=null;
 
@@ -256,8 +277,8 @@ button:disabled{opacity:.35;cursor:default}
   function tick(){
     var now=performance.now(),target=Math.floor((now-startAt)/1000);
     if(target>sec)sec=target;
-    if(sec*1000>=TOTAL_MS){finish();return;}
-    var p=sec%CYC,phase,n,dur;
+    if(sec>=TOTAL_SEC){finish();return;}
+    var si=stageAt(sec),S=SCH[si],I=S.I,H=S.H,E=S.E,p=(sec-S.start)%S.cyc,phase,n,dur;
     if(p<I){phase='inhale';n=p+1;dur=I;}
     else if(p<I+H){phase='hold';n=p-I+1;dur=H;}
     else{phase='exhale';n=p-I-H+1;dur=E;}
@@ -267,20 +288,68 @@ button:disabled{opacity:.35;cursor:default}
       $('stage').classList.toggle('holding',phase==='hold');
       if(phase!=='hold')move(phase,dur);
       bell(phase);
+      if(si!==curStage){curStage=si;$('stg').textContent=(si+1)+'/'+SCH.length;$('cyclelen').textContent=I+'-'+H+'-'+E;if(si>0)stageChime();}
     }
+    segFill(si,sec);
     var c=$('count');c.textContent=n;c.classList.remove('pop');void c.offsetWidth;c.classList.add('pop');
     $('phase').textContent=LABELS[phase];
     say(first?LABELS[phase]+' '+n:n,first);   // "Inhale one", "two", "three" ... "Hold one" ...
-    $('left').textContent=fmt(TOTAL_MS-sec*1000);
-    $('cycles').textContent=Math.floor(sec/CYC);
-    $('prog').style.strokeDashoffset=301.6*(1-(sec+1)*1000/TOTAL_MS);
+    $('left').textContent=fmt((TOTAL_SEC-sec)*1000);
+    $('cycles').textContent=S.cb+Math.floor((sec-S.start)/S.cyc);
+    $('prog').style.strokeDashoffset=301.6*(1-(sec+1)/TOTAL_SEC);
     sec++;
     timer=setTimeout(tick,Math.max(0,startAt+sec*1000-performance.now()));
   }
-  function readSettings(){I=+$('inh').value;H=+$('hld').value;E=+$('exh').value;CYC=I+H+E;TOTAL_MS=+$('dur').value*60000;$('cyclelen').textContent=CYC+'s';}
-  function lockInputs(l){['inh','hld','exh','dur'].forEach(function(id){$(id).disabled=l;});document.body.classList.toggle('live',l);}
+  function stageAt(t){for(var i=SCH.length-1;i>0;i--)if(t>=SCH[i].start)return i;return 0;}
+  function stageChime(){FREQ.s1=392;FREQ.s2=523.25;bell('s1');bell('s2');}
+  function pctSum(){return CFG.slice(0,+$('nst').value).reduce(function(a,c){return a+c.pct;},0);}
+  function opts(a,b,sel){var h='';for(var v=a;v<=b;v++)h+='<option'+(v===sel?' selected':'')+'>'+v+'</option>';return h;}
+  function equalize(){
+    var n=+$('nst').value;
+    while(CFG.length<n){var k=CFG.length;CFG.push({I:DEF[k][0],H:DEF[k][1],E:DEF[k][2],pct:0});}
+    for(var i=0;i<n;i++)CFG[i].pct=Math.floor(100/n)+(i<100%n?1:0);
+    drawStages();
+  }
+  function drawStages(){
+    var n=+$('nst').value,h='';
+    for(var i=0;i<n;i++){var c=CFG[i],d=' data-i="'+i+'" data-k=';
+      h+='<div class="stagecard"><h3>Mini session '+(i+1)+'<span class="pct"><input type="number" inputmode="numeric" min="0" max="100" step="1" value="'+c.pct+'"'+d+'"pct" aria-label="Percent of session for mini session '+(i+1)+'">%</span></h3><div class="tri">'
+      +'<div><label>Inhale</label><select'+d+'"I">'+opts(2,20,c.I)+'</select></div>'
+      +'<div><label>Hold</label><select'+d+'"H">'+opts(2,72,c.H)+'</select></div>'
+      +'<div><label>Exhale</label><select'+d+'"E">'+opts(2,40,c.E)+'</select></div></div></div>';
+    }
+    $('stages').innerHTML=h;renderPlan();
+  }
+  /* Each mini session is a whole number of breaths, so changes always land on a finished exhale. */
+  function buildPlan(){
+    var n=+$('nst').value,tot=+$('dur').value*60,sum=pctSum()||1,cum=0,start=0,cb=0;SCH=[];
+    for(var i=0;i<n;i++){
+      var c=CFG[i],cyc=c.I+c.H+c.E;cum+=c.pct;
+      var cycles=Math.max(1,Math.round((tot*cum/sum-start)/cyc));
+      SCH.push({I:c.I,H:c.H,E:c.E,cyc:cyc,cycles:cycles,start:start,end:start+cycles*cyc,cb:cb});
+      start+=cycles*cyc;cb+=cycles;
+    }
+    TOTAL_SEC=start;
+  }
+  function renderSegs(){$('segs').innerHTML=SCH.map(function(s){return '<i style="flex:'+(s.end-s.start)+' 1 0"><b></b></i>';}).join('');}
+  function segFill(si,t){
+    var el=$('segs').children;
+    for(var i=0;i<el.length;i++){var s=SCH[i],f=si<0?0:i<si?1:i===si?Math.min(1,(t+1-s.start)/(s.end-s.start)):0;el[i].firstChild.style.width=(f*100)+'%';}
+  }
+  function renderPlan(){
+    buildPlan();var sum=pctSum(),bad=sum!==100;
+    $('sum').className='sum'+(bad?' bad':'');
+    $('sum').textContent=bad?'Percentages total '+sum+'%. They need to total 100%.':'Percentages total 100%.';
+    $('plan').innerHTML=SCH.map(function(s,i){return '<li><span><b>'+(i+1)+'</b> · '+s.I+'-'+s.H+'-'+s.E+' · '+s.cycles+(s.cycles===1?' breath':' breaths')+'</span><span>'+fmt((s.end-s.start)*1000)+'</span></li>';}).join('')
+      +'<li><span><b>Total</b> (whole breaths only)</span><span><b>'+fmt(TOTAL_SEC*1000)+'</b></span></li>';
+    renderSegs();
+    if(!running&&sec===0){$('start').disabled=bad;$('left').textContent=fmt(TOTAL_SEC*1000);}
+  }
+  function readSettings(){curStage=-1;buildPlan();renderSegs();}
+  function lockInputs(l){document.querySelectorAll('.settings select,.settings input,.settings button').forEach(function(x){x.disabled=l;});document.body.classList.toggle('live',l);}
 
   function start(){
+    if(sec===0&&pctSum()!==100)return;
     ensureAudio();startPad();
     try{if('speechSynthesis' in window){var w=new SpeechSynthesisUtterance(' ');w.volume=0;speechSynthesis.speak(w);}}catch(e){}
     if(sec===0){readSettings();$('prog').style.strokeDashoffset=301.6;}
@@ -299,11 +368,11 @@ button:disabled{opacity:.35;cursor:default}
   function reset(){
     stopAll();sec=0;resetLayers('.8s');$('stage').classList.remove('holding');
     $('count').textContent='–';$('phase').textContent='Ready';
-    $('left').textContent=fmt(+$('dur').value*60000);$('cycles').textContent='0';$('prog').style.strokeDashoffset=301.6;
+    curStage=-1;$('stg').textContent='–';$('cyclelen').textContent='–';$('cycles').textContent='0';renderPlan();$('prog').style.strokeDashoffset=301.6;
     lockInputs(false);$('start').disabled=false;$('start').textContent='Start';$('pause').disabled=true;$('reset').disabled=true;
   }
   function finish(){
-    var done=Math.floor(sec/CYC);stopAll();
+    var done=SCH.reduce(function(a,x){return a+x.cycles;},0);stopAll();
     $('left').textContent='00:00';$('cycles').textContent=done;$('prog').style.strokeDashoffset=0;
     $('count').textContent='✓';$('phase').textContent='Session complete';$('stage').classList.remove('holding');
     resetLayers('3s');
@@ -315,16 +384,21 @@ button:disabled{opacity:.35;cursor:default}
   $('start').addEventListener('click',start);
   $('pause').addEventListener('click',pause);
   $('reset').addEventListener('click',reset);
-  function cyc(){$('cyclelen').textContent=(+$('inh').value+ +$('hld').value+ +$('exh').value)+'s';}
-  ['inh','hld','exh'].forEach(function(id){$(id).addEventListener('change',cyc);});
-  $('dur').addEventListener('change',function(){if(!running&&sec===0)$('left').textContent=fmt(+$('dur').value*60000);});
+  $('stages').addEventListener('input',function(e){
+    var t=e.target,k=t.getAttribute('data-k');if(!k)return;
+    var i=+t.getAttribute('data-i'),v=parseInt(t.value,10)||0;
+    CFG[i][k]=k==='pct'?Math.max(0,Math.min(100,v)):v;renderPlan();
+  });
+  $('nst').addEventListener('change',equalize);
+  $('eq').addEventListener('click',equalize);
+  $('dur').addEventListener('change',renderPlan);
   $('vol').addEventListener('input',function(){if(master)master.gain.value=vol();});
   $('hum').addEventListener('change',function(){if(running){if($('hum').checked)startPad();else stopPad();}});
   $('theme').addEventListener('click',function(){
     var r=document.documentElement,cur=r.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
     r.setAttribute('data-theme',cur==='dark'?'light':'dark');
   });
-  cyc();$('left').textContent=fmt(+$('dur').value*60000);
+  equalize();
 })();
 </script>
 <script>
